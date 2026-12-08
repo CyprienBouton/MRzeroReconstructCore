@@ -170,3 +170,30 @@ def test_automatic_radial_fov_and_manual_equivalence():
     seq._coords[4, 0] += 1
     with pytest.raises(ValueError, match="spacing varies"):
         reco.estimate_radial_fov()
+
+
+def test_kwic_selects_adc_runs_by_shell_and_shot():
+    from types import SimpleNamespace
+
+    # Include the origin and exact shell boundaries. Each readout has these
+    # three radii, so the mask reveals which window was applied to each sample.
+    readout = torch.tensor([[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]])
+
+    def repetition(angle, adc):
+        return SimpleNamespace(pulse=SimpleNamespace(angle=angle), adc_usage=torch.tensor(adc))
+
+    line = repetition(0.2, [1, 1, 1])
+    two_lines = repetition(0.2, [1, 1, 1, 0, 1, 1, 1])
+    inversion = repetition(torch.pi, [0])
+    seq = FakeSequence(readout.repeat(10, 1))
+    seq.extend([line, inversion, line, two_lines, line, line, inversion, line, line, line, line])
+    reco = RecoMRzero(seq)
+    mask = reco.kwic_sample_mask(seq.get_kspace(), shells=2).reshape(-1, 3)
+    assert mask.tolist() == [
+        [False] * 3,  # before the first shot
+        [False, False, True], [True] * 3, [True] * 3, [True] * 3, [False, False, True],
+        [True] * 3, [True] * 3, [True] * 3, [False, False, True],  # earlier midpoint for even shots
+    ]
+    assert torch.equal(
+        mask.flatten(), reco.kwic_sample_mask(seq.get_kspace(), 2, [1, 6])
+    )

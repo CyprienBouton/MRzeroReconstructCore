@@ -308,8 +308,71 @@ class RecoMRzero:
         return tuple(fov if size > 1 else self.DEFAULT_SINGLE_SLICE_THICKNESS
                      for size in shape)
 
+    def kwic_sample_mask(self, coords: torch.Tensor, shells: int = 10,
+                         shot_starts: Optional[Sequence[int]] = None) -> torch.Tensor:
+        """Select per-shell ADC samples by readout distance from each shot midpoint.
+
+        Shot starts are zero-based repetition indices. By default, repetitions
+        with flip angle within 0.2 radians of pi start a shot.
+        """
+        if isinstance(shells, bool) or not isinstance(shells, (int, np.integer)) or shells < 1:
+            raise ValueError("KWIC shell count must be a positive integer.")
+        if shot_starts is None:
+            shot_starts = [i for i, rep in enumerate(self.seq0)
+                           if abs(float(rep.pulse.angle) - np.pi) < 0.2]
+            if not shot_starts:
+                raise ValueError("KWIC found no inversion pulses. Supply kwic_shot_starts.")
+        shot_starts = tuple(shot_starts)
+        if (not shot_starts or
+                any(isinstance(i, bool) or not isinstance(i, (int, np.integer))
+                    or not 0 <= i < len(self.seq0) for i in shot_starts) or
+                any(a >= b for a, b in zip(shot_starts, shot_starts[1:]))):
+            raise ValueError("KWIC shot starts must be increasing zero-based repetition indices.")
+
+        # A readout is one contiguous run of active ADC events.
+        shot_distances = []
+        sample_count = 0
+        for start, stop in zip(shot_starts, (*shot_starts[1:], len(self.seq0))):
+            lengths = []
+            for index in range(start, stop):
+                events = torch.nonzero(self.seq0[index].adc_usage > 0).flatten().cpu().numpy()
+                if events.size:
+                    breaks = np.flatnonzero(np.diff(events) != 1) + 1
+                    lengths.extend(np.diff(np.r_[0, breaks, events.size]))
+            if lengths:
+                center = (len(lengths) - 1) // 2
+                shot_distances.append(np.repeat(np.abs(np.arange(len(lengths)) - center), lengths))
+                sample_count += sum(lengths)
+
+        preceding_samples = sum(_adc_count(self.seq0[i]) for i in range(shot_starts[0]))
+        if preceding_samples + sample_count != len(coords):
+            raise ValueError("KWIC ADC readout boundaries do not match the trajectory.")
+        if not shot_distances:
+            raise ValueError("KWIC found no imaging readouts within the shots.")
+        distances = torch.as_tensor(np.concatenate(shot_distances), device=coords.device)
+        radius = coords.norm(dim=1)
+        radius_max = radius.max()
+        if radius_max <= 0:
+            raise ValueError("KWIC requires a trajectory with nonzero radial extent.")
+        # Shell n covers ((n-1) r, n r], with the origin included in shell 1.
+        shell = (radius / radius_max * shells).ceil().clamp_(1, shells)
+        keep = torch.zeros_like(radius, dtype=torch.bool)
+        keep[preceding_samples:] = distances <= shell[preceding_samples:]
+        if not keep.any():
+            raise ValueError("KWIC retained no samples.")
+        return keep
+
+    def kwic_reconstruct(self, signal: torch.Tensor, shape=(128, 128, 1),
+                         fov=None, shells: int = 10, shot_starts=None) -> torch.Tensor:
+        """Apply the shot-centred KWIC mask, then density-compensated NUFFT."""
+        return self._noncartesian_reconstruct(signal, shape, fov, (shells, shot_starts))
+
     def nufft_reconstruct(self, signal: torch.Tensor, shape=(128, 128, 1),
                           fov=None) -> torch.Tensor:
+        """Density-compensated adjoint NUFFT using all measured coordinates."""
+        return self._noncartesian_reconstruct(signal, shape, fov)
+
+    def _noncartesian_reconstruct(self, signal, shape, fov, kwic=None) -> torch.Tensor:
         """Density-compensated adjoint NUFFT using exact coordinates [1/m].
 
         Shape is (x, y, z). Field of view is in metres and must match the
@@ -346,6 +409,10 @@ class RecoMRzero:
                              for axis in axes]).to(torch.float32)
         if omega.abs().max() > torch.pi * 1.001:
             raise ValueError("Trajectory exceeds the NUFFT grid bandwidth. Increase image dimensions.")
+        if kwic is not None:
+            keep = self.kwic_sample_mask(coords, *kwic)
+            signal = signal[keep]
+            omega = omega[:, keep]
         adjoint = KbNufftAdjoint(im_size=sizes).to(signal.device)
         weights = calc_density_compensation_function(omega, im_size=sizes)
         samples = signal.T[None].to(torch.complex64)

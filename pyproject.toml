@@ -24,6 +24,9 @@ dependencies = [
     "mrzerocore>=0.4",
 ]
 
+[project.scripts]
+mrzero-reconstruct = "MRzeroReconstructCoreLib.cli:main"
+
 [project.optional-dependencies]
 cufinufft = [
     "mri-nufft>=1.2; python_version >= '3.10'",

@@ -18,7 +18,7 @@ from . import reco_utils
 from .RecoMRzero import RecoMRzero
 
 #: Reconstruction methods accepted by ``runReconstruction`` (case-insensitive).
-METHODS = ("FFT", "GRAPPA", "NUFFT", "Zero-filled")
+METHODS = ("FFT", "GRAPPA", "NUFFT", "KWIC", "Zero-filled")
 
 #: Orientation of reconstructed MRzero images, chosen so that the image overlays the phantom
 #: maps/masks exported by the MRzeroReconstruct Slicer module (PHANTOM_DIRECTION
@@ -28,15 +28,167 @@ METHODS = ("FFT", "GRAPPA", "NUFFT", "Zero-filled")
 IMAGE_DIRECTION = (0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
 
 
+#: Minimal Pulseq 1.5 file: a weak block pulse (MRzero starts a repetition at each pulse),
+#: then one x trapezoid + ADC rotated by +90 deg about z (quaternion (cos 45, 0, 0, sin 45)).
+#: Read with the Pulseq convention G_phys = R(q) G_log, its gradient points along +y; an
+#: importer applying R^T gives -y, one ignoring the extension gives +x.
+_ROTATION_PROBE_SEQ = """[VERSION]
+major 1
+minor 5
+revision 0
+
+[DEFINITIONS]
+AdcRasterTime 1e-07
+BlockDurationRaster 1e-05
+GradientRasterTime 1e-05
+RadiofrequencyRasterTime 1e-06
+RequiredExtensions ROTATIONS
+
+# NUM DUR RF  GX  GY  GZ  ADC  EXT
+[BLOCKS]
+1 10 1 0 0 0 0 0
+2 100 0 1 0 0 1 1
+
+# id ampl. mag_id phase_id time_shape_id center delay freqPPM phasePPM freq phase use
+[RF]
+1 250 1 2 0 5 0 0 0 0 0 e
+
+# id amplitude rise flat fall delay
+[TRAP]
+1 100000 10 980 10 0
+
+# id num dwell delay freqPPM phasePPM freq phase phase_id
+[ADC]
+1 10 100000 0 0 0 0 0 0
+
+[EXTENSIONS]
+1 1 1 0
+
+extension ROTATIONS 1
+1 0.7071067811865476 0 0 0.7071067811865476
+
+[SHAPES]
+
+shape_id 1
+num_samples 10
+1
+0
+0
+7
+
+shape_id 2
+num_samples 10
+0
+0
+8
+"""
+
+_rotation_convention = None
+
+
+def mrzero_rotation_convention() -> int:
+    """How the installed MRzeroCore applies the Pulseq ROTATIONS extension.
+
+    Returns +1 for the Pulseq convention (G_phys = R(q) G_log), -1 if it applies the
+    transpose R(q)^T (pulseq-rs before CyprienBouton/MRzero-Core 1f3bca4), 0 if it
+    ignores the extension or cannot read it (MRzeroCore 1.1.x panics). Measured once
+    on a one-block probe sequence and cached.
+    """
+    global _rotation_convention
+    if _rotation_convention is None:
+        import tempfile
+        import MRzeroCore as mr0
+        fd, path = tempfile.mkstemp(suffix=".seq")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(_ROTATION_PROBE_SEQ)
+            try:
+                seq = mr0.Sequence.import_file(path)
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException as e:  # older pulseq-rs panics (pyo3 PanicException) on rotations
+                print(f"[load_sequence] MRzeroCore cannot read the ROTATIONS extension: {e}")
+                _rotation_convention = 0
+                return _rotation_convention
+        finally:
+            os.remove(path)
+        if len(seq) == 0:
+            raise RuntimeError("ROTATIONS probe sequence imported without repetitions")
+        moment = sum(rep.gradm.sum(0) for rep in seq)
+        gx, gy = float(moment[0]), float(moment[1])
+        if abs(gy) > 10 * abs(gx):
+            _rotation_convention = 1 if gy > 0 else -1
+        elif abs(gx) > 10 * abs(gy):
+            _rotation_convention = 0
+        else:
+            raise RuntimeError(f"Unexpected ROTATIONS probe gradient moment {moment.tolist()}")
+    return _rotation_convention
+
+
+def _seq_uses_rotations(sequencePath: str) -> bool:
+    with open(sequencePath, "r", errors="replace") as f:
+        for line in f:
+            if line.startswith("extension ROTATIONS") or (
+                line.startswith("RequiredExtensions") and "ROTATIONS" in line
+            ):
+                return True
+            if line.startswith("[SHAPES]"):
+                break
+    return False
+
+
+def _conjugate_rotations(sequencePath: str, outPath: str) -> int:
+    """Copy a .seq with every ROTATIONS quaternion (w, x, y, z) replaced by (w, -x, -y, -z)."""
+    count, in_rot = 0, False
+    with open(sequencePath, "r") as src, open(outPath, "w") as dst:
+        for line in src:
+            s = line.strip()
+            if line.startswith("extension "):
+                in_rot = line.split()[1] == "ROTATIONS"
+            elif line.startswith("[") or line.startswith("extension"):
+                in_rot = False
+            elif in_rot and s and not s.startswith("#"):
+                f = s.split()
+                if len(f) == 5:
+                    line = f"{f[0]} {f[1]} {-float(f[2]):.17g} {-float(f[3]):.17g} {-float(f[4]):.17g}\n"
+                    count += 1
+            dst.write(line)
+    return count
+
+
 def load_sequence(sequencePath: str):
     """Load an MRzero sequence from a Pulseq ``.seq`` file or a pickled ``.pkl``.
+
+    Sequences using the Pulseq 1.5 ROTATIONS extension are read with the Pulseq
+    convention G_phys = R(q) G_log whatever the installed MRzeroCore does: if it
+    applies R^T, the quaternions are conjugated in a temporary copy first; if it
+    ignores the extension, a RuntimeError is raised.
 
     ``.pkl`` files are unpickled: only load files you trust.
     """
     sequencePath = os.path.normpath(os.fspath(sequencePath))
     if sequencePath.endswith(".seq"):
         import MRzeroCore as mr0
-        return mr0.Sequence.import_file(sequencePath)
+        if not _seq_uses_rotations(sequencePath):
+            return mr0.Sequence.import_file(sequencePath)
+        convention = mrzero_rotation_convention()
+        if convention == 1:
+            return mr0.Sequence.import_file(sequencePath)
+        if convention == 0:
+            raise RuntimeError(
+                f"{sequencePath} uses the Pulseq ROTATIONS extension, which the installed "
+                "MRzeroCore cannot read or ignores: install MRzeroCore 1.6.1 or later, ideally "
+                "git+https://github.com/CyprienBouton/MRzero-Core@unique_voxel (applies R directly)."
+            )
+        import tempfile
+        fd, tmp = tempfile.mkstemp(suffix=".seq")
+        os.close(fd)
+        try:
+            n = _conjugate_rotations(sequencePath, tmp)
+            print(f"[load_sequence] MRzeroCore applies ROTATIONS as R^T: conjugated {n} quaternions")
+            return mr0.Sequence.import_file(tmp)
+        finally:
+            os.remove(tmp)
     if sequencePath.endswith(".pkl"):
         import MRzeroCore  # noqa: F401  (classes needed to unpickle the sequence)
         with open(sequencePath, "rb") as f:
@@ -106,6 +258,9 @@ class MRzeroReconstructLogic:
         af: Optional[Sequence[int]] = None,
         nufft_shape: Sequence[int] = (128, 128, 1),
         nufft_fov: Optional[Sequence[float]] = None,
+        kwic_shells: int = 10,
+        kwic_shot_starts: Optional[Sequence[int]] = None,
+        nufft_device: Optional[str] = None,
     ):
         """Reconstruct one simulated signal.
 
@@ -113,8 +268,7 @@ class MRzeroReconstructLogic:
             signalPath: ``.npy`` simulated signal ``[n_samples, ncoils]``.
             sequencePath: ``.seq`` or ``.pkl`` MRzero sequence used for the
                 simulation.
-            method: ``"FFT"``, ``"GRAPPA"`` or ``"Zero-filled"``
-                (case-insensitive).
+            method: One of ``METHODS`` (case-insensitive).
             kernelSize: GRAPPA kernel ``(ky, kz, kx)``.
             reg: GRAPPA Tikhonov regularisation.
             tol: Zero-filled: relative tolerance on the recovery duration.
@@ -130,6 +284,11 @@ class MRzeroReconstructLogic:
             nufft_shape: NUFFT image dimensions (x, y, z).
             nufft_fov: NUFFT field of view (x, y, z) in metres. None estimates
                 the sampling FOV from uniform radial readout spacing.
+            kwic_shells: Number of equal-width radial shells (default 10).
+            kwic_shot_starts: Optional zero-based sequence repetition indices
+                starting shots. Defaults to detecting near-180-degree pulses.
+            nufft_device: PyTorch device for NUFFT and KWIC, e.g. "cuda".
+                Defaults to CPU for file-based reconstruction.
             af: GRAPPA acceleration ``(af_y, af_z)``; ``None`` = estimated.
 
         Returns:
@@ -159,8 +318,15 @@ class MRzeroReconstructLogic:
         # ------------------------------------------------------------
         if doRemoveNavigator:
             reco.remove_navigator()
-        if method_key == "NUFFT":
-            output = reco.nufft_reconstruct(signal, nufft_shape, nufft_fov)
+        if method_key in {"NUFFT", "KWIC"}:
+            if nufft_device is not None:
+                signal = signal.to(nufft_device)
+            if method_key == "KWIC":
+                output = reco.kwic_reconstruct(signal, nufft_shape, nufft_fov,
+                                               kwic_shells, kwic_shot_starts)
+            else:
+                output = reco.nufft_reconstruct(signal, nufft_shape, nufft_fov)
+            output = output.cpu()
             reconstruction_kspace = reco_utils.centered_fft(output)
             # Nonuniform samples have no Cartesian raw volume. Display their
             # reconstructed Cartesian spectrum in this API's third volume.

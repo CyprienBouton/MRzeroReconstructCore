@@ -27,6 +27,7 @@ extension installs it from this GitHub repository with `slicer.util.pip_install`
 |---|---|---|
 | `"FFT"` | Zero-pads k-space so that k = 0 is centred, then applies a unitary centred inverse FFT. | — |
 | `"NUFFT"` | Density-compensated adjoint NUFFT directly from exact sample coordinates, with explicit image dimensions and field of view. | torchkbnufft |
+| `"KWIC"` | Selects progressively wider shot-centred readout windows in concentric k-space shells, then applies density-compensated NUFFT. | torchkbnufft, shot boundaries |
 | `"GRAPPA"` | Calibrates a GRAPPA kernel on the fully sampled centre (ACS) and fills the missing lines (vendored `ggrappa`). The acceleration is detected from the sampling pattern unless `af` is given. | — (GPU used when available) |
 | `"Zero-filled"` | For inversion-recovery sequences: zeroes the lines acquired with an irregular recovery time, then reconstructs with L1-wavelet compressed sensing. | — |
 
@@ -78,7 +79,28 @@ image, kspace, raw_kspace = logic.runReconstruction(
 sitk.WriteImage(image, "image.nii.gz")
 ```
 
-Command line: `python examples/reconstruct_mrzero.py signal_*.npy --sequence seq.seq --method FFT -o out/`.
+### Command line
+
+Install the command into the active Conda environment from the repository root.
+
+```bash
+conda activate MRzeroReconstructCore
+python -m pip install -e .
+```
+
+With that environment active, run the command from any directory.
+
+```bash
+mrzero-reconstruct /path/to/signal.npy --sequence /path/to/sequence.seq --method FFT -o out/
+mrzero-reconstruct --help
+```
+
+Pass a Pulseq `.seq` or a trusted pickled MRzeroCore sequence (`.pkl`) to
+`--sequence`. You can pass multiple `.npy` signal paths in one invocation.
+The command supports `FFT`, `GRAPPA`, `NUFFT`, `KWIC`, and `"Zero-filled"`.
+Use `--help` for noise, NUFFT, and KWIC options. Relative paths are resolved
+from the directory where you run the command. Each successful reconstruction
+writes the image, reconstruction k-space, and raw k-space as NIfTI files.
 
 ## API
 
@@ -215,3 +237,12 @@ readouts require manual FOV entry. Slicer's NUFFT geometry controls accept field
 in millimetres, or blank for automatic estimation. A singleton axis requires zero trajectory coordinates.
 For NUFFT the third returned display volume contains the reconstructed
 Cartesian spectrum, since nonuniform raw samples have no Cartesian grid.
+
+KWIC uses the same geometry settings as NUFFT. Choose `method="KWIC"` with
+`kwic_shells=10` (the default), or use `--method KWIC --kwic-shells 10` in
+the example CLI. Shell `n` keeps the centre readout and up to `n` readouts
+on either side per shot. Shot starts default to near-180° repetitions and can
+be overridden with `kwic_shot_starts` or `--kwic-shot-starts`. For GPU execution,
+use `nufft_device="cuda"` or `--nufft-device cuda`.
+See the [KWIC reconstruction guide](KWIC-Reconstruction-Guide.pdf) for the
+sample-selection rule, a full command, and validation considerations.
