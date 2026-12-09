@@ -11,6 +11,7 @@ and ``<name>_raw_kspace.nii.gz`` for every input signal.
 import argparse
 import os
 
+import numpy as np
 import SimpleITK as sitk
 
 from . import METHODS, MRzeroReconstructLogic
@@ -23,6 +24,12 @@ def main(argv=None):
     parser.add_argument("--method", default="FFT", choices=METHODS)
     parser.add_argument("--noise", type=float, default=0.0,
                         help="Gaussian noise level relative to the signal maximum")
+    parser.add_argument("--noise-ref", metavar="SIGNAL",
+                        help="reference signal (.npy) whose maximum sets the noise level "
+                             "(default: each signal itself); use the same one to compare signals")
+    parser.add_argument("--seed", type=int,
+                        help="random seed for the noise, reset before each signal so every "
+                             "signal gets the same noise realisation (default: unseeded)")
     parser.add_argument("--nufft-shape", nargs=3, type=int, default=(128, 128, 1),
                         metavar=("NX", "NY", "NZ"), help="NUFFT/KWIC image matrix")
     parser.add_argument("--nufft-fov", nargs=3, type=float, metavar=("FX", "FY", "FZ"),
@@ -36,14 +43,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     os.makedirs(args.output, exist_ok=True)
-    results = MRzeroReconstructLogic().runMultipleReconstructions(
-        args.signals, args.sequence, method=args.method,
-        gaussian_noise_factor=args.noise, nufft_shape=args.nufft_shape,
-        nufft_fov=args.nufft_fov, nufft_device=args.nufft_device,
-        kwic_shells=args.kwic_shells, kwic_shot_starts=args.kwic_shot_starts)
-
+    logic = MRzeroReconstructLogic()
     failed = False
-    for entry in results:
+    for signal in args.signals:
+        if args.seed is not None:
+            np.random.seed(args.seed)
+        entry, = logic.runMultipleReconstructions(
+            [signal], args.sequence, method=args.method,
+            signalPathRef=args.noise_ref, gaussian_noise_factor=args.noise,
+            nufft_shape=args.nufft_shape, nufft_fov=args.nufft_fov,
+            nufft_device=args.nufft_device, kwic_shells=args.kwic_shells,
+            kwic_shot_starts=args.kwic_shot_starts)
         name = os.path.splitext(os.path.basename(entry["filename"]))[0]
         if entry["error"] is not None:
             failed = True

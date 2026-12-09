@@ -102,6 +102,15 @@ Use `--help` for noise, NUFFT, and KWIC options. Relative paths are resolved
 from the directory where you run the command. Each successful reconstruction
 writes the image, reconstruction k-space, and raw k-space as NIfTI files.
 
+To add the same noise level to several signals, scale it to one reference
+signal and fix the seed (reset before each signal, so all get the same
+noise realisation):
+
+```bash
+mrzero-reconstruct signal_*.npy --sequence seq.seq --method NUFFT \
+  --noise 1e-3 --noise-ref signal_reference.npy --seed 0 -o out/
+```
+
 ## API
 
 ### `MRzeroReconstructLogic` (`MRzeroReconstructCoreLib.MRzeroReconstructCore`)
