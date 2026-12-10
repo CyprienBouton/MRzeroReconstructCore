@@ -21,9 +21,9 @@ from .RecoMRzero import RecoMRzero
 METHODS = ("FFT", "GRAPPA", "NUFFT", "KWIC", "Zero-filled")
 
 #: Orientation of reconstructed MRzero images, chosen so that the image overlays the phantom
-#: maps/masks exported by the MRzeroReconstruct Slicer module (PHANTOM_DIRECTION
-#: (0,-1,0, 1,0,0, 0,0,1)). The reconstructed image index axes are the phantom (x, -y, z),
-#: so the image direction is PHANTOM_DIRECTION @ diag(1, -1, 1) (det -1).
+#: maps/masks exported by the MRzeroReconstruct Slicer module. Since 2026-12-10 that module's
+#: PHANTOM_DIRECTION is this same matrix (0,1,0, 1,0,0, 0,0,1), matching the current
+#: (un-mirrored) phantom files and their Slicer export.
 #: The previous value (-1,0,0, 0,1,0, 0,0,1) left the image rotated 90 deg in-plane w.r.t. the phantom.
 IMAGE_DIRECTION = (0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
 
