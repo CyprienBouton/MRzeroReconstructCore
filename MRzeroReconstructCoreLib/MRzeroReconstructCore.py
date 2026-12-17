@@ -14,7 +14,7 @@ import numpy as np
 import SimpleITK as sitk
 import torch
 
-from . import reco_utils
+from . import nufft, reco_utils
 from .RecoMRzero import RecoMRzero
 
 #: Reconstruction methods accepted by ``runReconstruction`` (case-insensitive).
@@ -287,8 +287,9 @@ class MRzeroReconstructLogic:
             kwic_shells: Number of equal-width radial shells (default 10).
             kwic_shot_starts: Optional zero-based sequence repetition indices
                 starting shots. Defaults to detecting near-180-degree pulses.
-            nufft_device: PyTorch device for NUFFT and KWIC, e.g. "cuda".
-                Defaults to CPU for file-based reconstruction.
+            nufft_device: device for NUFFT and KWIC: "cuda" (cuFINUFFT) or
+                "cpu" (FINUFFT). None uses the GPU when PyTorch sees one and
+                cuFINUFFT is installed, else the CPU.
             af: GRAPPA acceleration ``(af_y, af_z)``; ``None`` = estimated.
 
         Returns:
@@ -319,8 +320,7 @@ class MRzeroReconstructLogic:
         if doRemoveNavigator:
             reco.remove_navigator()
         if method_key in {"NUFFT", "KWIC"}:
-            if nufft_device is not None:
-                signal = signal.to(nufft_device)
+            signal = signal.to(nufft.resolve_device(nufft_device))
             if method_key == "KWIC":
                 output = reco.kwic_reconstruct(signal, nufft_shape, nufft_fov,
                                                kwic_shells, kwic_shot_starts)

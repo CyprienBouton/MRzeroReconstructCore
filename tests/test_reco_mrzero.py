@@ -105,8 +105,7 @@ def test_radial_nufft_through_slicer_entry_point(tmp_path, monkeypatch):
     import importlib
     import numpy as np
     import SimpleITK as sitk
-    from torchkbnufft import KbNufft
-    from MRzeroReconstructCoreLib import MRzeroReconstructLogic
+    from MRzeroReconstructCoreLib import MRzeroReconstructLogic, nufft
 
     angles = torch.arange(48) * torch.pi / 48
     radii = torch.linspace(-0.49, 0.49, 48)
@@ -118,7 +117,7 @@ def test_radial_nufft_through_slicer_entry_point(tmp_path, monkeypatch):
     coords[:, :2] = trajectory.T * 32 / 0.2
     image = torch.zeros(1, 1, 32, 32, dtype=torch.complex64)
     image[:, :, 12:20, 12:20] = 1
-    signal = KbNufft(im_size=(32, 32))(image, 2 * torch.pi * trajectory, norm="ortho")
+    signal = nufft.forward(image, 2 * torch.pi * trajectory).cpu()
     path = tmp_path / "signal.npy"
     np.save(path, signal[0].T.numpy())
     module = importlib.import_module("MRzeroReconstructCoreLib.MRzeroReconstructCore")
@@ -164,7 +163,7 @@ def test_automatic_radial_fov_and_manual_equivalence():
     signal = torch.ones(16 * 32, 1, dtype=torch.complex64)
     automatic = reco.nufft_reconstruct(signal, (32, 32, 1))
     manual = reco.nufft_reconstruct(signal, (32, 32, 1), (0.2, 0.2, 0.005))
-    # Float trajectory roundoff can change NUFFT interpolation table bins.
+    # Float trajectory roundoff slightly moves the NUFFT sample positions.
     assert (automatic - manual).norm() / manual.norm() < 1e-3
     # Variable spacing requires an explicit field of view.
     seq._coords[4, 0] += 1

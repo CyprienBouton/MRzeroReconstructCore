@@ -13,12 +13,13 @@ K-space arrays follow the conventions documented in :mod:`.reco_utils`
 (``[nx, ny, nz, ncoils]``, k = 0 at index ``n // 2`` once centred).
 """
 
+import math
 from typing import Optional, Sequence, Tuple
 
 import numpy as np
 import torch
 
-from . import reco_utils
+from . import nufft, reco_utils
 from .compressed_sensing import reconstruct_cartesian_cs
 
 
@@ -376,9 +377,15 @@ class RecoMRzero:
         """Density-compensated adjoint NUFFT using exact coordinates [1/m].
 
         Shape is (x, y, z). Field of view is in metres and must match the
-        simulation. Singleton axes have zero trajectory coordinates.
+        simulation. Singleton axes have zero trajectory coordinates. The
+        transform runs on the device of ``signal``: cuFINUFFT on a CUDA
+        device, FINUFFT on the CPU (:mod:`.nufft`).
+
+        Pipe-Menon weights scaled to the k-space area of each sample, then a
+        1/sqrt(voxel count) factor, make the result equal to the unitary
+        inverse FFT of :meth:`fft_reconstruct` on a fully sampled Cartesian
+        grid.
         """
-        from torchkbnufft import KbNufftAdjoint, calc_density_compensation_function
 
         if len(shape) != 3 or any(int(n) != n or n < 1 for n in shape):
             raise ValueError("NUFFT shape must contain three positive integers.")
@@ -413,10 +420,9 @@ class RecoMRzero:
             keep = self.kwic_sample_mask(coords, *kwic)
             signal = signal[keep]
             omega = omega[:, keep]
-        adjoint = KbNufftAdjoint(im_size=sizes).to(signal.device)
-        weights = calc_density_compensation_function(omega, im_size=sizes)
-        samples = signal.T[None].to(torch.complex64)
-        image = adjoint(samples * weights, omega, norm="ortho")[0]
+        weights = nufft.pipe_density(omega, sizes, device=signal.device)
+        samples = signal.T.to(torch.complex64) * weights
+        image = nufft.adjoint(samples, omega, sizes, signal.device) / math.sqrt(math.prod(sizes))
         self.dx, self.dy, self.dz = (1 / f for f in fov)
         return image.movedim(0, -1).reshape(*shape, signal.shape[-1])
 

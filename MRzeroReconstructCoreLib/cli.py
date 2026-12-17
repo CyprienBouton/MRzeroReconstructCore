@@ -34,7 +34,8 @@ def main(argv=None):
                         metavar=("NX", "NY", "NZ"), help="NUFFT/KWIC image matrix")
     parser.add_argument("--nufft-fov", nargs=3, type=float, metavar=("FX", "FY", "FZ"),
                         help="NUFFT/KWIC field of view in metres")
-    parser.add_argument("--nufft-device", help="NUFFT/KWIC device (e.g. cuda)")
+    parser.add_argument("--nufft-device", help="NUFFT/KWIC device: cuda (cuFINUFFT) or cpu "
+                        "(FINUFFT); default: the GPU when available")
     parser.add_argument("--kwic-shells", type=int, default=10,
                         help="Number of equal-width KWIC shells (default: 10)")
     parser.add_argument("--kwic-shot-starts", nargs="+", type=int,

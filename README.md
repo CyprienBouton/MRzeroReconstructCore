@@ -26,8 +26,8 @@ extension installs it from this GitHub repository with `slicer.util.pip_install`
 | `method` | What it does | Needs |
 |---|---|---|
 | `"FFT"` | Zero-pads k-space so that k = 0 is centred, then applies a unitary centred inverse FFT. | — |
-| `"NUFFT"` | Density-compensated adjoint NUFFT directly from exact sample coordinates, with explicit image dimensions and field of view. | torchkbnufft |
-| `"KWIC"` | Selects progressively wider shot-centred readout windows in concentric k-space shells, then applies density-compensated NUFFT. | torchkbnufft, shot boundaries |
+| `"NUFFT"` | Density-compensated adjoint NUFFT directly from exact sample coordinates, with explicit image dimensions and field of view. | FINUFFT (CPU) or cuFINUFFT (GPU) |
+| `"KWIC"` | Selects progressively wider shot-centred readout windows in concentric k-space shells, then applies density-compensated NUFFT. | FINUFFT or cuFINUFFT, shot boundaries |
 | `"GRAPPA"` | Calibrates a GRAPPA kernel on the fully sampled centre (ACS) and fills the missing lines (vendored `ggrappa`). The acceleration is detected from the sampling pattern unless `af` is given. | — (GPU used when available) |
 | `"Zero-filled"` | For inversion-recovery sequences: zeroes the lines acquired with an irregular recovery time, then reconstructs with L1-wavelet compressed sensing. | — |
 
@@ -44,7 +44,7 @@ python -m pip install "git+https://github.com/CyprienBouton/MRzeroReconstructCor
 python -m pip install -e ".[test]"
 ```
 
-Requirements: Python ≥ 3.9, `numpy`, `torch`, `scipy`, `tqdm`, `SimpleITK`,
+Requirements: Python ≥ 3.9, `numpy`, `torch`, `finufft`, `scipy`, `tqdm`, `SimpleITK`,
 `mrzerocore` (installed automatically). `mrzerocore` ≥ 1.0 needs Python ≥ 3.10;
 on Python 3.9 (3D Slicer 5.8) pip selects `mrzerocore` 0.4.x, which provides
 the same sequence API.
@@ -54,14 +54,23 @@ the same sequence API.
 or let the extension do it. Installing into your system Python does not make
 the package available inside Slicer.
 
-### GPU calibration for compressed sensing
+### NUFFT backend
 
-On a system with CUDA 12, run `pip install '.[cufinufft]'` from the repository
-to install the [MRI-NUFFT cuFINUFFT backend](https://mind-inria.github.io/mri-nufft/install.html).
-With Python 3.10 or later and CUDA available to PyTorch, multi-coil calibration
-uses the cuFINUFFT adjoint on the GPU. The standard installation, CPU-only
-environments, and Python 3.9 (3D Slicer 5.8) use a centered Cartesian IFFT.
-The iterative reconstruction uses PyTorch on the input tensor's device.
+NUFFT and KWIC use
+[cuFINUFFT](https://finufft.readthedocs.io/en/latest/c_gpu.html) on a CUDA GPU
+and [FINUFFT](https://finufft.readthedocs.io) on the CPU, in single precision.
+With `nufft_device=None` (the default) the GPU is used when PyTorch sees one
+and cuFINUFFT is installed, the CPU otherwise; `nufft_device="cpu"` or
+`"cuda"` (`--nufft-device`) forces one. FINUFFT is installed with the package
+(2.5.1 is the last release for Python 3.9 / 3D Slicer 5.8). cuFINUFFT is
+Linux-only and needs a CUDA 12 driver and a CUDA build of PyTorch:
+
+```bash
+python -m pip install -e ".[cufinufft]"
+```
+
+PyTorch must be built for a CUDA version the driver supports
+(`torch.cuda.is_available()` must be `True`); otherwise the CPU is used.
 
 ## Quick start
 
@@ -231,10 +240,13 @@ The tests use a synthetic multi-coil phantom and a fake sequence.
 * The `"Zero-filled"` method is only meaningful for inversion-recovery sequences
   with enough central k-space for coil calibration.
 
-The NUFFT method uses `torchkbnufft` for compatibility with Slicer Python 3.9.
-It weights samples for their sampling density before applying the adjoint
+The NUFFT method weights samples for their sampling density (Pipe-Menon
+iteration, Pipe & Menon, MRM 1999;41:179-186) before applying the adjoint
 nonuniform Fourier transform and combining coil magnitudes. It bypasses
-Cartesian gridding for radial and spiral acquisitions.
+Cartesian gridding for radial and spiral acquisitions. The weights are scaled
+to the k-space area of each sample and the transform by 1/sqrt(voxel count),
+so a fully sampled Cartesian trajectory gives the same image as `"FFT"`.
+It runs on cuFINUFFT (GPU) or FINUFFT (CPU), see [NUFFT backend](#nufft-backend).
 
 Set `nufft_shape=(nx, ny, nz)` and `nufft_fov=(fx, fy, fz)` in metres to
 match the simulation. Defaults are `(128, 128, 1)` and automatic radial FOV estimation
@@ -251,7 +263,7 @@ KWIC uses the same geometry settings as NUFFT. Choose `method="KWIC"` with
 `kwic_shells=10` (the default), or use `--method KWIC --kwic-shells 10` in
 the example CLI. Shell `n` keeps the centre readout and up to `n` readouts
 on either side per shot. Shot starts default to near-180° repetitions and can
-be overridden with `kwic_shot_starts` or `--kwic-shot-starts`. For GPU execution,
-use `nufft_device="cuda"` or `--nufft-device cuda`.
+be overridden with `kwic_shot_starts` or `--kwic-shot-starts`. The GPU is
+used when available; `nufft_device="cpu"` or `--nufft-device cpu` forces the CPU.
 See the [KWIC reconstruction guide](KWIC-Reconstruction-Guide.pdf) for the
 sample-selection rule, a full command, and validation considerations.
